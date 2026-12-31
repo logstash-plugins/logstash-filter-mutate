@@ -197,15 +197,20 @@ class LogStash::Filters::Mutate < LogStash::Filters::Base
   #     }
   config :merge, :validate => :hash
 
-  # Copy an existing field to another field. Existing target field will be overriden.
+  # Copy an existing field to one or more fields. Existing target fields will be overwritten.
+  # Each source maps to a target field name or a non-empty array of target field names.
   # ==========================
   # Example:
   # [source,ruby]
   #     filter {
   #       mutate {
-  #          copy => { "source_field" => "dest_field" }
+  #          copy => { "source_field" => ["dest_field", "another_dest_field"] }
   #       }
   #     }
+  # Alternatively, use separate `copy` settings in the same mutate filter.
+  # Duplicate keys within a single hash are invalid; use an array instead.
+  # Missing or null source fields are skipped as before.
+  # Use separate mutate filters if one copy must run after another in a specific order.
   config :copy, :validate => :hash
 
   # Tag to apply if the operation errors
@@ -232,6 +237,18 @@ class LogStash::Filters::Mutate < LogStash::Filters::Base
     @lenient_conversion = self.class.is_lenient_version?
     # signed hex parsing support in jruby 10
     @support_signed_hex = self.class.can_parse_signed_hex?
+
+    @copy.nil? or @copy.each do |src_field, dest_fields|
+      next unless dest_fields.is_a?(Array)
+      if dest_fields.empty? || !dest_fields.all? { |field| field.is_a?(String) }
+        raise LogStash::ConfigurationError, I18n.t(
+          "logstash.runner.configuration.invalid_plugin_register",
+          :plugin => "filter",
+          :type => "mutate",
+          :error => "Invalid copy destinations for '#{src_field}': expected a non-empty array of field names"
+        )
+      end
+    end
 
     @gsub_parsed = []
     @gsub.nil? or @gsub.each_slice(3) do |field, needle, replacement|
@@ -593,7 +610,14 @@ class LogStash::Filters::Mutate < LogStash::Filters::Base
     @copy.each do |src_field, dest_field|
       original = event.get(src_field)
       next if original.nil?
-      event.set(dest_field,LogStash::Util.deep_clone(original))
+      # The config compiler also merges repeated copy mappings into arrays.
+      if dest_field.is_a?(Array)
+        dest_field.each do |field|
+          event.set(field, LogStash::Util.deep_clone(original))
+        end
+      else
+        event.set(dest_field, LogStash::Util.deep_clone(original))
+      end
     end
   end
 

@@ -154,15 +154,38 @@ Example:
   * Value type is <<hash,hash>>
   * There is no default value for this setting.
 
-Copy an existing field to another field. Existing target field will be overriden.
+Copy an existing field to one or more fields. Existing target fields will be overwritten.
+Each source maps to a target field name or a non-empty array of target field names.
+Missing or null source fields are skipped.
 
-Example:
+Copy to one target (unchanged):
 [source,ruby]
     filter {
       mutate {
          copy => { "source_field" => "dest_field" }
       }
     }
+
+Copy to two targets:
+[source,ruby]
+    filter {
+      mutate {
+         copy => { "source_field" => ["dest_field", "another_dest_field"] }
+      }
+    }
+
+Separate `copy` settings in the same mutate filter can also map the same source
+to different target fields:
+[source,ruby]
+    filter {
+      mutate {
+         copy => { "source_field" => "dest_field" }
+         copy => { "source_field" => "another_dest_field" }
+      }
+    }
+
+Duplicate keys in a single hash are not valid; use the array form instead.
+If a copy must run after another in a specific order, use separate mutate filters.
 
 [id="plugins-{type}s-{plugin}-gsub"]
 ===== `gsub`
