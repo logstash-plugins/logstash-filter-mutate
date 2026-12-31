@@ -305,6 +305,82 @@ describe LogStash::Filters::Mutate do
         expect(event.get("[target][foo]")).not_to eq(event.get("[field][foo]"))
       end
     end
+
+    context "when a source has multiple targets" do
+      let(:config) { { "copy" => { "field" => ["target", "[nested][target]"] } } }
+
+      [ "value", false, 0, 3.5, [], {}, ["foo", {"x" => "bar"}], {"foo" => ["bar"]} ].each do |value|
+        context "with source value #{value.inspect}" do
+          let(:attrs) { { "field" => value, "target" => "old", "nested" => { "target" => "old" } } }
+
+          it "copies to both targets and overwrites existing values" do
+            subject.filter(event)
+            expect(event.get("target")).to eq(value)
+            expect(event.get("[nested][target]")).to eq(value)
+            expect(event.get("field")).to eq(value)
+            expect(event.get("tags")).to be_nil
+          end
+        end
+      end
+
+      context "with a missing source" do
+        let(:attrs) { { "target" => "old" } }
+
+        it "leaves existing targets unchanged and does not create missing targets" do
+          subject.filter(event)
+          expect(event.get("target")).to eq("old")
+          expect(event).not_to include("[nested][target]")
+          expect(event.get("tags")).to be_nil
+        end
+      end
+
+      context "with a null source" do
+        let(:attrs) { { "field" => nil, "target" => "old" } }
+
+        it "skips the copy" do
+          subject.filter(event)
+          expect(event.get("target")).to eq("old")
+          expect(event).not_to include("[nested][target]")
+          expect(event.get("tags")).to be_nil
+        end
+      end
+
+      context "with a structured source" do
+        let(:attrs) { { "field" => { "x" => ["original"] } } }
+
+        it "keeps the source and all copies independent" do
+          subject.filter(event)
+          event.set("[target][x]", ["changed"])
+          expect(event.get("[field][x]")).to eq(["original"])
+          expect(event.get("[nested][target][x]")).to eq(["original"])
+          event.set("[field][x]", ["new source"])
+          expect(event.get("[target][x]")).to eq(["changed"])
+          expect(event.get("[nested][target][x]")).to eq(["original"])
+        end
+      end
+    end
+
+    context "when a target is nested inside the source" do
+      let(:config) { { "copy" => { "field" => ["[field][saved]", "target"] } } }
+      let(:attrs) { { "field" => { "x" => 1 } } }
+
+      it "copies the same pre-copy value to all targets" do
+        subject.filter(event)
+        expect(event.get("[field][saved]")).to eq({"x" => 1})
+        expect(event.get("target")).to eq({"x" => 1})
+      end
+    end
+
+    context "when copying to metadata" do
+      let(:config) { { "copy" => { "field" => ["[@metadata][copy]", "target"] } } }
+      let(:attrs) { { "field" => "value" } }
+
+      it "copies to both ordinary and metadata fields" do
+        subject.filter(event)
+        expect(event.get("[@metadata][copy]")).to eq("value")
+        expect(event.get("target")).to eq("value")
+      end
+    end
   end
 end
 
@@ -335,6 +411,66 @@ describe LogStash::Filters::Mutate do
 
       sample "not_really_important" do
         expect {subject}.to raise_error(LogStash::ConfigurationError, /Invalid gsub configuration/)
+      end
+    end
+  end
+
+  describe "copy configuration in the pipeline DSL" do
+    context "with repeated copy declarations for one source" do
+      config <<-CONFIG
+        filter {
+          mutate {
+            copy => { "message" => "first" }
+            copy => { "message" => "[second][nested]" }
+            add_field => { "matched" => "yes" }
+          }
+        }
+      CONFIG
+
+      sample({"message" => "hello"}) do
+        expect(subject.get("first")).to eq("hello")
+        expect(subject.get("[second][nested]")).to eq("hello")
+        expect(subject.get("matched")).to eq("yes")
+        expect(subject.get("tags")).to be_nil
+      end
+    end
+
+    context "with an array target and a scalar mapping" do
+      config <<-CONFIG
+        filter {
+          mutate {
+            copy => { "message" => ["first", "[second][nested]"] "other" => "third" }
+            copy => { "message" => "fourth" }
+          }
+        }
+      CONFIG
+
+      sample({"message" => "hello", "other" => "world"}) do
+        expect(subject.get("first")).to eq("hello")
+        expect(subject.get("[second][nested]")).to eq("hello")
+        expect(subject.get("third")).to eq("world")
+        expect(subject.get("fourth")).to eq("hello")
+        expect(subject.get("tags")).to be_nil
+      end
+    end
+
+    context "with an empty destination array" do
+      config <<-CONFIG
+        filter { mutate { copy => { "message" => [] } } }
+      CONFIG
+
+      sample "hello" do
+        expect { subject }.to raise_error(LogStash::ConfigurationError, /Invalid copy destinations/)
+      end
+    end
+
+    context "with a non-string destination array element" do
+      config <<-CONFIG
+        filter { mutate { copy => { "message" => ["first", 123] } } }
+      CONFIG
+
+      sample "hello" do
+        expect { subject }.to raise_error(LogStash::ConfigurationError, /Invalid copy destinations/)
       end
     end
   end
